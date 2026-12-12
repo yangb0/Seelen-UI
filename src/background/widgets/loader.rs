@@ -1,5 +1,8 @@
 use std::{
-    sync::{Arc, atomic::AtomicU8},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+    },
     time::Duration,
 };
 
@@ -33,6 +36,11 @@ const LIVENESS_PROVE_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 const LIVENESS_PROVE_MAX_RETRIES: u8 = 5;
 // Grace period after session resume or soft_restart to let the webview finish reloading.
 const LIVENESS_RELOAD_GRACE_PERIOD: Duration = Duration::from_secs(10);
+// A page that has not reported ready yet can not pong (first load, reload, or a pod
+// recreated after WorkerW churn). Wait for it to boot before counting a miss, instead of
+// stacking reloads that restart the load before it can ever finish.
+const LIVENESS_BOOT_TIMEOUT: Duration = Duration::from_secs(30);
+const LIVENESS_BOOT_POLL: Duration = Duration::from_millis(500);
 // Widgets sit occluded/background almost all the time, so the OS never signals real
 // memory pressure to their renderer and the JS heap balloons unchecked. Simulating it
 // periodically forces WebView2 to actually release freed pages back to the OS.
@@ -164,6 +172,9 @@ pub struct WidgetPod {
     liveness_prove_handle: Option<tokio::task::JoinHandle<()>>,
     memory_pressure_handle: Option<tokio::task::JoinHandle<()>>,
     retries: Arc<AtomicU8>,
+    /// Cleared on Drop so tasks still in flight know their pod was replaced (pods share
+    /// their label across recreation, so a lookup by label can hit the replacement).
+    alive: Arc<AtomicBool>,
 }
 
 impl WidgetPod {
@@ -178,6 +189,7 @@ impl WidgetPod {
             liveness_prove_handle: None,
             memory_pressure_handle: None,
             retries: Arc::new(AtomicU8::new(0)),
+            alive: Arc::new(AtomicBool::new(true)),
         }
     }
 
@@ -291,6 +303,7 @@ impl WidgetPod {
         let live = self.live.clone();
         let label = self.label.clone();
         let retries = self.retries.clone();
+        let alive = self.alive.clone();
 
         let handle = get_tokio_handle().spawn(async move {
             let app = get_app_handle();
@@ -298,6 +311,11 @@ impl WidgetPod {
 
             loop {
                 tokio::time::sleep(LIVENESS_PROVE_INTERVAL).await;
+                // Our pod was replaced (eg its window died with a recreated WorkerW): the
+                // replacement pod runs its own prove task, stop touching it by label.
+                if !alive.load(Ordering::SeqCst) {
+                    break;
+                }
                 if !crate::platform::session::is_interactive() {
                     was_suspended = true;
                     continue;
@@ -306,47 +324,80 @@ impl WidgetPod {
                 // After session resume, reset state and wait for webview to finish reloading.
                 if was_suspended {
                     was_suspended = false;
-                    retries.store(0, std::sync::atomic::Ordering::SeqCst);
+                    retries.store(0, Ordering::SeqCst);
                     tokio::time::sleep(LIVENESS_RELOAD_GRACE_PERIOD).await;
                     continue;
                 }
 
-                let _ = app.emit_to(&label.raw, "internal::liveness-ping", ());
-
-                tokio::select! {
-                    _ = live.notified() => {
-                        // Widget is healthy: reset consecutive failure counter.
-                        retries.store(0, std::sync::atomic::Ordering::SeqCst);
+                let mut boot_wait = Duration::ZERO;
+                while !pod_is_ready(&label) && boot_wait < LIVENESS_BOOT_TIMEOUT {
+                    if !alive.load(Ordering::SeqCst) {
+                        break;
                     }
-                    _ = tokio::time::sleep(LIVENESS_PROVE_WAIT_TIMEOUT) => {
-                        let attempt = retries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        log::warn!("Liveness prove failed for {label} (attempt {}/{LIVENESS_PROVE_MAX_RETRIES}), reloading webview.", attempt + 1);
+                    tokio::time::sleep(LIVENESS_BOOT_POLL).await;
+                    boot_wait += LIVENESS_BOOT_POLL;
+                }
+                if !alive.load(Ordering::SeqCst) {
+                    break;
+                }
 
-                        if attempt < LIVENESS_PROVE_MAX_RETRIES {
-                            WIDGET_MANAGER.deployments.get(&label.widget_id, |deployment| {
-                                deployment.pods.get(&label, |pod| {
-                                    pod.soft_restart();
-                                });
-                            });
-                        } else {
-                            log::error!("Liveness prove failed for {label} too many times, giving up.");
-                            let lang = rust_i18n::locale();
-                            let widget_name = RESOURCES
-                                .widgets
-                                .read_async(&label.widget_id, |_, w| {
-                                    w.metadata.display_name.get(&lang).to_string()
-                                })
-                                .await
-                                .unwrap_or_else(|| label.widget_id.to_string());
-                            app.dialog()
-                                .message(t!("widget_liveness.failed_description", widget_name = widget_name))
-                                .title(t!("widget_liveness.failed_title"))
-                                .kind(MessageDialogKind::Error)
-                                .buttons(MessageDialogButtons::Ok)
-                                .show(|_| {});
-                            break;
-                        }
+                let ponged = if pod_is_ready(&label) {
+                    let _ = app.emit_to(&label.raw, "internal::liveness-ping", ());
+                    tokio::select! {
+                        _ = live.notified() => true,
+                        _ = tokio::time::sleep(LIVENESS_PROVE_WAIT_TIMEOUT) => false,
                     }
+                } else {
+                    log::warn!("Liveness prove skipped for {label}: webview is not ready yet.");
+                    false
+                };
+
+                if ponged {
+                    // Widget is healthy: reset consecutive failure counter.
+                    retries.store(0, Ordering::SeqCst);
+                    continue;
+                }
+
+                let attempt = retries.fetch_add(1, Ordering::SeqCst);
+                if attempt + 1 < LIVENESS_PROVE_MAX_RETRIES {
+                    log::warn!(
+                        "Liveness prove failed for {label} (attempt {}/{LIVENESS_PROVE_MAX_RETRIES}), reloading webview.",
+                        attempt + 1
+                    );
+                    if !alive.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    WIDGET_MANAGER.deployments.get(&label.widget_id, |deployment| {
+                        deployment.pods.get(&label, |pod| {
+                            // Reloading a webview that is still booting only restarts its
+                            // load from scratch; leave it to finish.
+                            if matches!(
+                                pod.status(),
+                                WidgetStatus::Creating | WidgetStatus::Mounting
+                            ) {
+                                log::warn!("Skipping reload of {label}: webview is booting.");
+                            } else {
+                                pod.soft_restart();
+                            }
+                        });
+                    });
+                } else {
+                    log::error!("Liveness prove failed for {label} too many times, giving up.");
+                    let lang = rust_i18n::locale();
+                    let widget_name = RESOURCES
+                        .widgets
+                        .read_async(&label.widget_id, |_, w| {
+                            w.metadata.display_name.get(&lang).to_string()
+                        })
+                        .await
+                        .unwrap_or_else(|| label.widget_id.to_string());
+                    app.dialog()
+                        .message(t!("widget_liveness.failed_description", widget_name = widget_name))
+                        .title(t!("widget_liveness.failed_title"))
+                        .kind(MessageDialogKind::Error)
+                        .buttons(MessageDialogButtons::Ok)
+                        .show(|_| {});
+                    break;
                 }
             }
         });
@@ -355,9 +406,22 @@ impl WidgetPod {
     }
 }
 
+fn pod_is_ready(label: &WidgetWebviewLabel) -> bool {
+    WIDGET_MANAGER
+        .deployments
+        .get(&label.widget_id, |deployment| {
+            deployment
+                .pods
+                .get(label, |pod| pod.is_ready())
+                .unwrap_or(false)
+        })
+        .unwrap_or(false)
+}
+
 impl Drop for WidgetPod {
     fn drop(&mut self) {
         log::trace!(target: &self.label.decoded, "dropped");
+        self.alive.store(false, Ordering::SeqCst);
         if let Some(handle) = self.liveness_prove_handle.take() {
             handle.abort();
         }
