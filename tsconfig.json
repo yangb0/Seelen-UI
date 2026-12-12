@@ -33,6 +33,12 @@
       "@shared": [
         "libs/ui/react/utils/index.ts"
       ],
+      "@tauri-apps/api": [
+        "./node_modules/@tauri-apps/api"
+      ],
+      "@tauri-apps/api/*": [
+        "./node_modules/@tauri-apps/api/*"
+      ],
       "react": [
         "./node_modules/preact/compat/"
       ],
