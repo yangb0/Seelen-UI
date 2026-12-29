@@ -1,0 +1,114 @@
+// Chat / messaging apps surfaced on the toolbar, identified by their executable name.
+// Each app's icon is shown while it is running (tray icon or window), and breathes
+// (blinks) while it requests attention — i.e. a tray icon blink or a flashing window.
+const CHAT_APPS = [
+  { label: "WeChat", exes: ["wechat.exe", "weixin.exe"] },
+  { label: "DingTalk", exes: ["dingtalk.exe"] },
+  { label: "QQ", exes: ["qq.exe"] },
+  { label: "WeCom", exes: ["wxwork.exe"] },
+  { label: "Feishu", exes: ["feishu.exe", "lark.exe"] },
+  { label: "TIM", exes: ["tim.exe"] },
+  { label: "Telegram", exes: ["telegram.exe"] },
+  { label: "Discord", exes: ["discord.exe"] },
+  { label: "Slack", exes: ["slack.exe"] },
+  { label: "Skype", exes: ["skype.exe"] },
+];
+
+function exeName(path) {
+  if (!path) return "";
+  const parts = path.split("\\");
+  return parts[parts.length - 1].toLowerCase();
+}
+
+function matchApp(path) {
+  const exe = exeName(path);
+  if (!exe) return null;
+  for (let i = 0; i < CHAT_APPS.length; i++) {
+    if (CHAT_APPS[i].exes.indexOf(exe) !== -1) return CHAT_APPS[i];
+  }
+  return null;
+}
+
+const icons = trayIcons || [];
+const wins = windows || [];
+
+// Group the tray icons and windows of each chat app by its label.
+const entries = {};
+function entryFor(app) {
+  if (!entries[app.label]) {
+    entries[app.label] = { app: app, icon: null, window: null };
+  }
+  return entries[app.label];
+}
+
+for (let i = 0; i < icons.length; i++) {
+  const icon = icons[i];
+  if (!icon.isVisible) continue;
+  const app = matchApp(icon.executablePath);
+  if (!app) continue;
+  const entry = entryFor(app);
+  // Prefer the blinking icon, then one with a real image.
+  if (!entry.icon || icon.isBlinking || (icon.iconPath && !entry.icon.iconPath)) {
+    entry.icon = icon;
+  }
+}
+
+for (let i = 0; i < wins.length; i++) {
+  const win = wins[i];
+  const app = matchApp(win.process && win.process.path);
+  if (!app) continue;
+  const entry = entryFor(app);
+  if (!entry.window || win.attention !== "None") {
+    entry.window = win;
+  }
+}
+
+// Emit one button per running chat app in a stable order.
+const items = [];
+for (let a = 0; a < CHAT_APPS.length; a++) {
+  const app = CHAT_APPS[a];
+  const entry = entries[app.label];
+  if (!entry) continue;
+
+  const icon = entry.icon;
+  const win = entry.window;
+  const iconBlinking = !!(icon && icon.isBlinking);
+  const attention = win ? win.attention : "None";
+  const blinking =
+    iconBlinking || attention === "Flashing" || attention === "Highlighted";
+
+  let content = null;
+  if (icon && icon.iconPath) {
+    content = Image({
+      path: icon.iconPath,
+      version: icon.iconImageHash,
+      isMask: icon.isGlyph,
+    });
+  } else if (win && win.process && win.process.path) {
+    content = AppIcon({ path: win.process.path, umid: win.umid });
+  }
+  if (!content) continue;
+
+  // Clicking a tray icon opens/focuses the app and clears its blinking state.
+  let onClick = null;
+  if (icon) {
+    onClick =
+      'invoke(SeelenCommand.SendSystemTrayIconAction, { id: "' +
+      icon.sessionId +
+      '", action: "LeftClick" })';
+  } else if (win && win.process && win.process.path) {
+    onClick = 'open("' + win.process.path.split("\\").join("/") + '")';
+  }
+
+  items.push(
+    Button({
+      tooltip: app.label,
+      blinking: blinking,
+      onClick: onClick,
+      content: content,
+    })
+  );
+}
+
+// Nothing to show when no chat app is running: avoid an empty toolbar slot.
+return items.length ? items : null;

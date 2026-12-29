@@ -79,6 +79,7 @@ fn initial_items() -> ToolbarState {
         ],
         center: vec![ToolbarItem2::Plugin("@seelen/tb-calendar-popup".into())],
         right: vec![
+            ToolbarItem2::Plugin("@default/chat-attention".into()),
             ToolbarItem2::Plugin("@seelen/tb-system-tray".into()),
             ToolbarItem2::Plugin("@seelen/tb-keyboard-selector".into()),
             ToolbarItem2::Plugin("@seelen/tb-bluetooth-popup".into()),

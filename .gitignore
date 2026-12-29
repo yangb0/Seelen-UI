@@ -13,8 +13,9 @@ src/runtime
 
 # rust-analyzer
 rustc-ice-*.txt
-
+.workbuddy/
 .codegraph
 CLAUDE.md
 GEMINI.md
 .claude
+.openidea/

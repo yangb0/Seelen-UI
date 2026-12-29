@@ -1,0 +1,11 @@
+id: "@default/chat-attention"
+metadata:
+  displayName: !extend i18n/display_name.yml
+  description: !extend i18n/description.yml
+icon: MdChatBubbleOutline
+target: "@seelen/fancy-toolbar"
+plugin:
+  scopes:
+    - Tray
+    - Windows
+  template: !include template.js
