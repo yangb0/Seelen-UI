@@ -29,8 +29,10 @@ pub async fn ensure_bundle_files_integrity(app: &tauri::AppHandle) -> Result<()>
         return Err("Checksums file not found".into());
     }
 
-    // Skip signature validation in development mode
-    if !crate::is_local_dev() {
+    // Only official signed builds carry a minisign signature matching MINISIGN_PUBLIC_KEY.
+    // Development and keyless (local/fork) builds embed a placeholder instead, so skip
+    // signature verification there but still validate the SHA256SUMS checksums below.
+    if env!("SEELEN_BUNDLE_SIGNED") == "true" && !crate::is_local_dev() {
         verify_external_signature(&checksums_path, &signature_path, MINISIGN_PUBLIC_KEY)?;
     }
     validate_directory_checksums(&static_path, &checksums_path).await?;

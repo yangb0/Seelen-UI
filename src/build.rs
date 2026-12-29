@@ -14,12 +14,25 @@ fn main() {
     let sums_path = target_dir.join("SHA256SUMS");
     checksums.write(&sums_path).unwrap();
 
-    if !cfg!(debug_assertions) {
-        sign_sha256sums(&sums_path);
+    // Official release builds sign SHA256SUMS with the minisign key so the app can verify
+    // its bundled static resources at startup. Local/fork builds have no access to that
+    // private key: write a placeholder signature (required by the NSIS hooks and MSIX
+    // bundler) and expose a compile-time flag so the runtime skips signature verification
+    // while still validating the SHA256SUMS checksums themselves.
+    let key = std::env::var("TAURI_SIGNING_PRIVATE_KEY").unwrap_or_default();
+    let password = std::env::var("TAURI_SIGNING_PRIVATE_KEY_PASSWORD").unwrap_or_default();
+    let signed = !cfg!(debug_assertions) && !key.is_empty() && !password.is_empty();
+
+    println!("cargo:rerun-if-env-changed=TAURI_SIGNING_PRIVATE_KEY");
+    println!("cargo:rerun-if-env-changed=TAURI_SIGNING_PRIVATE_KEY_PASSWORD");
+    println!("cargo:rustc-env=SEELEN_BUNDLE_SIGNED={signed}");
+
+    if signed {
+        sign_sha256sums(&sums_path, &key, password);
     } else {
         std::fs::write(
             sums_path.with_extension("sig"),
-            "NOT SIGNED NEEDED FOR DEBUG",
+            "NOT SIGNED - signature verification disabled for this build",
         )
         .unwrap();
     }
@@ -55,14 +68,9 @@ where
     }
 }
 
-fn sign_sha256sums(path: &PathBuf) {
-    let key_base64 =
-        std::env::var("TAURI_SIGNING_PRIVATE_KEY").expect("TAURI_SIGNING_PRIVATE_KEY missing");
-    let password = std::env::var("TAURI_SIGNING_PRIVATE_KEY_PASSWORD")
-        .expect("TAURI_SIGNING_PRIVATE_KEY_PASSWORD missing");
-
+fn sign_sha256sums(path: &PathBuf, key_base64: &str, password: String) {
     let data = std::fs::read(path).expect("Failed to read SHA256SUMS file");
-    let signature = sign_minisign(&data, &key_base64, password).expect("Failed to sign data");
+    let signature = sign_minisign(&data, key_base64, password).expect("Failed to sign data");
 
     let sig_path = path.with_extension("sig");
     std::fs::write(&sig_path, signature).expect("Failed to write signature");

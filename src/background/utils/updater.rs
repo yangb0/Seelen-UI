@@ -20,6 +20,13 @@ pub async fn check_for_updates() -> Result<Option<Update>> {
         return Ok(None);
     }
 
+    // Unsigned local/fork builds are not part of the official update chain: their
+    // artifacts are not signed with the official key, so checking official releases
+    // would only offer to overwrite the custom build with an official one.
+    if env!("SEELEN_BUNDLE_SIGNED") != "true" {
+        return Ok(None);
+    }
+
     let state = FULL_STATE.load();
     let channel = state.settings.updater.channel;
     let mut update = None;
