@@ -75,10 +75,30 @@ jobs:
             const regex = new RegExp(`(?<=\\[${version}\\]\\s)([\\s\\S]*?)(?=\\s## \\[)`, 'g');
             const releaseNotes = changelogContent.match(regex)?.[0].trim() || '';
 
+            const tag = `v${version}`;
+
+            // Reuse an existing release for the same tag so re-runs of a version do not
+            // fail with 422 "already exists" and always operate on a live release id.
+            let existing;
+            try {
+              const res = await github.rest.repos.getReleaseByTag({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                tag,
+              });
+              existing = res.data;
+            } catch (e) {
+              if (e.status !== 404) throw e;
+            }
+            if (existing) {
+              core.info(`Reusing existing release ${existing.id} for ${tag} (draft=${existing.draft})`);
+              return existing.id;
+            }
+
             const { data } = await github.rest.repos.createRelease({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              tag_name: `v${version}`,
+              tag_name: tag,
               name: `Seelen UI v${version}`,
               body: releaseNotes,
               generate_release_notes: true,
@@ -91,12 +111,10 @@ jobs:
     needs: create-release
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: windows-2025
-            target: x86_64-pc-windows-msvc
-          - platform: windows-2025
-            target: aarch64-pc-windows-msvc
+    matrix:
+      include:
+        - platform: windows-2025
+          target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -169,13 +187,6 @@ jobs:
           name: signed-binaries-x86_64-pc-windows-msvc
           path: signed-binaries/binaries-x86_64-pc-windows-msvc/**/*
 
-      - name: Upload signed binaries by target
-        if: needs.check-secrets.outputs.has_signpath == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: signed-binaries-aarch64-pc-windows-msvc
-          path: signed-binaries/binaries-aarch64-pc-windows-msvc/**/*
-
       # Fallback when no SignPath token is configured (e.g. on a fork): pass the
       # merged binaries through unchanged under the artifact names `bundle` expects.
       - name: Download merged binaries (unsigned)
@@ -192,25 +203,16 @@ jobs:
           name: signed-binaries-x86_64-pc-windows-msvc
           path: unsigned-binaries/binaries-x86_64-pc-windows-msvc/**/*
 
-      - name: Upload unsigned binaries by target
-        if: needs.check-secrets.outputs.has_signpath != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: signed-binaries-aarch64-pc-windows-msvc
-          path: unsigned-binaries/binaries-aarch64-pc-windows-msvc/**/*
-
   bundle:
     needs:
       - get-version
       - sign-binaries
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: windows-2025
-            target: x86_64-pc-windows-msvc
-          - platform: windows-2025
-            target: aarch64-pc-windows-msvc
+    matrix:
+      include:
+        - platform: windows-2025
+          target: x86_64-pc-windows-msvc
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -308,9 +310,6 @@ jobs:
             Write-Output "Warning: $tempFile does not exist"
           }
 
-      - name: Bundle MSIX
-        run: npx tsx scripts/bundle.msix.ts --target ${{ matrix.target }}
-
       - name: Upload bundles to artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -381,11 +380,8 @@ jobs:
           echo "Existing signatures removed"
 
           VERSION="${{ needs.get-version.outputs.version }}"
-          PATH1="bundles/nsis/Seelen UI_${VERSION}_arm64-setup.exe"
           PATH2="bundles/nsis/Seelen UI_${VERSION}_x64-setup.exe"
 
-          echo "Signing ${PATH1}..."
-          tauri signer sign --verbose "$PATH1"
           echo "Signing ${PATH2}..."
           tauri signer sign --verbose "$PATH2"
 
@@ -403,7 +399,7 @@ jobs:
           file_glob: true
 
   publish-release:
-    needs: [create-release, sign-bundles]
+    needs: [get-version, create-release, sign-bundles]
     runs-on: ubuntu-latest
     steps:
       - name: Publish release (un-draft)
@@ -413,15 +409,40 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
-            await github.rest.repos.updateRelease({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              release_id: process.env.releaseId,
-              draft: false,
-            });
+            const version = "${{ needs.get-version.outputs.version }}";
+            const tag = `v${version}`;
+            const releaseId = Number(process.env.releaseId);
 
+            async function publish(id) {
+              await github.rest.repos.updateRelease({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                release_id: id,
+                draft: false,
+              });
+            }
+
+            try {
+              await publish(releaseId);
+              core.info(`Published release ${releaseId}`);
+            } catch (e) {
+              if (e.status !== 404) throw e;
+              // The draft may have been recreated or removed between jobs; resolve the
+              // live release by tag instead of failing the whole workflow.
+              core.warning(`Release ${releaseId} not found (404), looking up by tag ${tag}...`);
+              const { data } = await github.rest.repos.getReleaseByTag({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                tag,
+              });
+              await publish(data.id);
+              core.info(`Published release ${data.id} resolved via ${tag}`);
+            }
+
+  # Disabled: this workflow now only builds the two x64 NSIS installers and no
+  # longer produces MSIX packages. Store-signed MSIX is handled separately by msix.yml.
   microsoft-store-submission:
-    if: needs.check-secrets.outputs.has_ms_store == 'true'
+    if: false
     needs: [publish-release, merge-bundles, check-secrets]
     runs-on: windows-2025
     steps:
