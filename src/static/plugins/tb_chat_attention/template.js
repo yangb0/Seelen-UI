@@ -1,6 +1,8 @@
 // Chat / messaging apps surfaced on the toolbar, identified by their executable name.
 // Each app's icon is shown while it is running (tray icon or window), and breathes
 // (blinks) while it requests attention — i.e. a tray icon blink or a flashing window.
+// Note: the sandbox JS engine does not short-circuit `&&` / `||`, so any access to a
+// possibly-null object must use `?.` or an explicit `if` instead of relying on short-circuit.
 const CHAT_APPS = [
   { label: "WeChat", exes: ["wechat.exe", "weixin.exe"] },
   { label: "DingTalk", exes: ["dingtalk.exe"] },
@@ -29,8 +31,14 @@ function matchApp(path) {
   return null;
 }
 
-const icons = trayIcons || [];
-const wins = windows || [];
+let icons = [];
+if (typeof trayIcons !== "undefined") {
+  icons = Array.isArray(trayIcons) ? trayIcons : [];
+}
+let wins = [];
+if (typeof windows !== "undefined") {
+  wins = Array.isArray(windows) ? windows : [];
+}
 
 // Group the tray icons and windows of each chat app by its label.
 const entries = {};
@@ -43,19 +51,23 @@ function entryFor(app) {
 
 for (let i = 0; i < icons.length; i++) {
   const icon = icons[i];
-  if (!icon.isVisible) continue;
+  if (icon?.isVisible !== true) continue;
   const app = matchApp(icon.executablePath);
   if (!app) continue;
   const entry = entryFor(app);
   // Prefer the blinking icon, then one with a real image.
-  if (!entry.icon || icon.isBlinking || (icon.iconPath && !entry.icon.iconPath)) {
+  const prev = entry.icon;
+  const prevHasImage = prev ? !!prev.iconPath : false;
+  const hasImage = !!icon.iconPath;
+  if (!prev || icon.isBlinking || (hasImage && !prevHasImage)) {
     entry.icon = icon;
   }
 }
 
 for (let i = 0; i < wins.length; i++) {
   const win = wins[i];
-  const app = matchApp(win.process && win.process.path);
+  if (!win) continue;
+  const app = matchApp(win.process?.path);
   if (!app) continue;
   const entry = entryFor(app);
   if (!entry.window || win.attention !== "None") {
@@ -72,18 +84,18 @@ for (let a = 0; a < CHAT_APPS.length; a++) {
 
   const icon = entry.icon;
   const win = entry.window;
-  const iconBlinking = !!(icon && icon.isBlinking);
+  const iconBlinking = icon ? !!icon.isBlinking : false;
   const attention = win ? win.attention : "None";
   const blinking = iconBlinking || attention === "Flashing" || attention === "Highlighted";
 
   let content = null;
-  if (icon && icon.iconPath) {
+  if (icon?.iconPath) {
     content = Image({
       path: icon.iconPath,
       version: icon.iconImageHash,
       isMask: icon.isGlyph,
     });
-  } else if (win && win.process && win.process.path) {
+  } else if (win?.process?.path) {
     content = AppIcon({ path: win.process.path, umid: win.umid });
   }
   if (!content) continue;
@@ -94,7 +106,7 @@ for (let a = 0; a < CHAT_APPS.length; a++) {
     onClick = 'invoke(SeelenCommand.SendSystemTrayIconAction, { id: "' +
       icon.sessionId +
       '", action: "LeftClick" })';
-  } else if (win && win.process && win.process.path) {
+  } else if (win?.process?.path) {
     onClick = 'open("' + win.process.path.split("\\").join("/") + '")';
   }
 
