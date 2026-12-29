@@ -174,13 +174,13 @@ Run with `{ ...resolvedScopes, ...resolvedRemoteData, t }`, where `t(key, args)`
     `blinking: true` to make the button blink to request attention (like a system tray icon with unread messages)
   - `Group(...)` — a container grouping other elements
 
-> **Built-in example — `@default/chat-attention`** (`src/static/plugins/tb_chat_attention/`) uses `scopes: [Tray, Windows]`
-> to show the icons of running chat apps (WeChat, DingTalk, QQ, WeCom, Feishu, ...) on the toolbar. It sets
+> **Built-in example — `@default/chat-attention`** (`src/static/plugins/tb_chat_attention/`) uses `scopes: [Tray,
+> Windows]` to show the icons of running chat apps (WeChat, DingTalk, QQ, WeCom, Feishu, ...) on the toolbar. It sets
 > `Button({ blinking })` to `true` whenever a matching tray icon has `isBlinking` or a matching window has
-> `attention === "Flashing"` / `"Highlighted"` (i.e. `FlashWindowEx` / `HSHELL_FLASH`), and `false` otherwise. The default
-> theme renders `data-blinking="true"` with a breathing opacity animation (`ft-item-blinking`), so the icon breathes only
-> while the app has unread messages. Clicking the button sends `SendSystemTrayIconAction` `LeftClick` to the tray icon,
-> which opens/focuses the app and clears its blinking state.
+> `attention === "Flashing"` / `"Highlighted"` (i.e. `FlashWindowEx` / `HSHELL_FLASH`), and `false` otherwise. The
+> default theme renders `data-blinking="true"` with a breathing opacity animation (`ft-item-blinking`), so the icon
+> breathes only while the app has unread messages. Clicking the button sends `SendSystemTrayIconAction` `LeftClick` to
+> the tray icon, which opens/focuses the app and clears its blinking state.
 
 ```js title="src/static/plugins/tb_cpu_usage/plugin/template.js"
 const totalUsage = cores.reduce((total, core) => total + core.usage, 0);

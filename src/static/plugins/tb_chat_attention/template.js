@@ -74,8 +74,7 @@ for (let a = 0; a < CHAT_APPS.length; a++) {
   const win = entry.window;
   const iconBlinking = !!(icon && icon.isBlinking);
   const attention = win ? win.attention : "None";
-  const blinking =
-    iconBlinking || attention === "Flashing" || attention === "Highlighted";
+  const blinking = iconBlinking || attention === "Flashing" || attention === "Highlighted";
 
   let content = null;
   if (icon && icon.iconPath) {
@@ -92,8 +91,7 @@ for (let a = 0; a < CHAT_APPS.length; a++) {
   // Clicking a tray icon opens/focuses the app and clears its blinking state.
   let onClick = null;
   if (icon) {
-    onClick =
-      'invoke(SeelenCommand.SendSystemTrayIconAction, { id: "' +
+    onClick = 'invoke(SeelenCommand.SendSystemTrayIconAction, { id: "' +
       icon.sessionId +
       '", action: "LeftClick" })';
   } else if (win && win.process && win.process.path) {
@@ -106,7 +104,7 @@ for (let a = 0; a < CHAT_APPS.length; a++) {
       blinking: blinking,
       onClick: onClick,
       content: content,
-    })
+    }),
   );
 }
 
