@@ -111,10 +111,10 @@ jobs:
     needs: create-release
     strategy:
       fail-fast: false
-    matrix:
-      include:
-        - platform: windows-2025
-          target: x86_64-pc-windows-msvc
+      matrix:
+        include:
+          - platform: windows-2025
+            target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -209,10 +209,10 @@ jobs:
       - sign-binaries
     strategy:
       fail-fast: false
-    matrix:
-      include:
-        - platform: windows-2025
-          target: x86_64-pc-windows-msvc
+      matrix:
+        include:
+          - platform: windows-2025
+            target: x86_64-pc-windows-msvc
 
     runs-on: ${{ matrix.platform }}
     steps:
