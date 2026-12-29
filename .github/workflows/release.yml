@@ -14,6 +14,32 @@ jobs:
   continuous-integration:
     uses: ./.github/workflows/ci.yml
 
+  # Secrets cannot be referenced directly in `if` conditions, so expose their
+  # availability as outputs. When a secret is absent (e.g. on a fork), the
+  # dependent jobs gracefully degrade to unsigned builds instead of failing.
+  check-secrets:
+    runs-on: ubuntu-latest
+    outputs:
+      has_signpath: ${{ steps.check.outputs.has_signpath }}
+      has_tauri_key: ${{ steps.check.outputs.has_tauri_key }}
+      has_ms_store: ${{ steps.check.outputs.has_ms_store }}
+      has_discord: ${{ steps.check.outputs.has_discord }}
+    steps:
+      - id: check
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          MS_PRODUCT_ID: ${{ secrets.MS_PRODUCT_ID }}
+          MS_TENANT_ID: ${{ secrets.MS_TENANT_ID }}
+          MS_CLIENT_ID: ${{ secrets.MS_CLIENT_ID }}
+          MS_CLIENT_SECRET: ${{ secrets.MS_CLIENT_SECRET }}
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: |
+          echo "has_signpath=$([ -n "$SIGNPATH_API_TOKEN" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "has_tauri_key=$([ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "has_ms_store=$([ -n "$MS_PRODUCT_ID" ] && [ -n "$MS_TENANT_ID" ] && [ -n "$MS_CLIENT_ID" ] && [ -n "$MS_CLIENT_SECRET" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "has_discord=$([ -n "$DISCORD_WEBHOOK" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
   get-version:
     needs: continuous-integration
     runs-on: ubuntu-latest
@@ -118,10 +144,13 @@ jobs:
           delete-merged: true
 
   sign-binaries:
-    needs: merge-binaries
+    needs:
+      - merge-binaries
+      - check-secrets
     runs-on: ubuntu-latest
     steps:
       - name: Sign binaries with SignPath
+        if: needs.check-secrets.outputs.has_signpath == 'true'
         uses: signpath/github-action-submit-signing-request@v1
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -134,16 +163,41 @@ jobs:
           wait-for-completion: true
 
       - name: Upload signed binaries by target
+        if: needs.check-secrets.outputs.has_signpath == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: signed-binaries-x86_64-pc-windows-msvc
           path: signed-binaries/binaries-x86_64-pc-windows-msvc/**/*
 
       - name: Upload signed binaries by target
+        if: needs.check-secrets.outputs.has_signpath == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: signed-binaries-aarch64-pc-windows-msvc
           path: signed-binaries/binaries-aarch64-pc-windows-msvc/**/*
+
+      # Fallback when no SignPath token is configured (e.g. on a fork): pass the
+      # merged binaries through unchanged under the artifact names `bundle` expects.
+      - name: Download merged binaries (unsigned)
+        if: needs.check-secrets.outputs.has_signpath != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: unsigned-binaries
+
+      - name: Upload unsigned binaries by target
+        if: needs.check-secrets.outputs.has_signpath != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-binaries-x86_64-pc-windows-msvc
+          path: unsigned-binaries/binaries-x86_64-pc-windows-msvc/**/*
+
+      - name: Upload unsigned binaries by target
+        if: needs.check-secrets.outputs.has_signpath != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-binaries-aarch64-pc-windows-msvc
+          path: unsigned-binaries/binaries-aarch64-pc-windows-msvc/**/*
 
   bundle:
     needs:
@@ -282,6 +336,7 @@ jobs:
       - get-version
       - create-release
       - merge-bundles
+      - check-secrets
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -290,6 +345,7 @@ jobs:
           node-version: 24
 
       - name: Submit to SignPath
+        if: needs.check-secrets.outputs.has_signpath == 'true'
         uses: signpath/github-action-submit-signing-request@v1
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -300,11 +356,20 @@ jobs:
           github-artifact-id: ${{ needs.merge-bundles.outputs.artifact-id }}
           output-artifact-directory: bundles
 
+      # Fallback when no SignPath token is configured: use the merged bundles as-is.
+      - name: Download unsigned bundles
+        if: needs.check-secrets.outputs.has_signpath != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: bundles
+          path: bundles
+
       - name: File Tree
         run: |-
           tree bundles
 
       - name: Tauri Updater Signature
+        if: needs.check-secrets.outputs.has_tauri_key == 'true'
         env:
           TAURI_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -356,7 +421,8 @@ jobs:
             });
 
   microsoft-store-submission:
-    needs: [publish-release, merge-bundles]
+    if: needs.check-secrets.outputs.has_ms_store == 'true'
+    needs: [publish-release, merge-bundles, check-secrets]
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
@@ -380,7 +446,8 @@ jobs:
           SBDisableTelemetry: true
 
   generate-update-file:
-    needs: [get-version, create-release, publish-release]
+    if: needs.check-secrets.outputs.has_tauri_key == 'true'
+    needs: [get-version, create-release, publish-release, check-secrets]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -391,7 +458,8 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
   discord:
-    needs: [get-version, publish-release]
+    if: needs.check-secrets.outputs.has_discord == 'true'
+    needs: [get-version, publish-release, check-secrets]
     uses: ./.github/workflows/discord-notify.yml
     with:
       tag: v${{ needs.get-version.outputs.version }}
