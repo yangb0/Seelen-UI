@@ -35,8 +35,10 @@ pub enum PodSource {
 }
 
 const LIVENESS_PROVE_INTERVAL: Duration = Duration::from_secs(5);
-const LIVENESS_PROVE_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
-const LIVENESS_PROVE_MAX_RETRIES: u8 = 5;
+// Background/occluded webviews (like flyouts) can be throttled by WebView2 and take longer
+// than 3s to answer; a generous timeout avoids false "widget stopped responding" dialogs.
+const LIVENESS_PROVE_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
+const LIVENESS_PROVE_MAX_RETRIES: u8 = 8;
 // A webview still on its first mount (cold WebView2 profile, slow devices) does not answer
 // pings yet; reloading it would only restart the mount. Missed pings are ignored meanwhile.
 const LIVENESS_MOUNT_GRACE_PERIOD: Duration = Duration::from_secs(60);
@@ -44,8 +46,9 @@ const LIVENESS_MOUNT_GRACE_PERIOD: Duration = Duration::from_secs(60);
 const LIVENESS_RELOAD_GRACE_PERIOD: Duration = Duration::from_secs(10);
 // Widgets sit occluded/background almost all the time, so the OS never signals real
 // memory pressure to their renderer and the JS heap balloons unchecked. Simulating it
-// periodically forces WebView2 to actually release freed pages back to the OS.
-const MEMORY_PRESSURE_INTERVAL: Duration = Duration::from_secs(30);
+// periodically forces WebView2 to actually release freed pages back to the OS. Kept at a
+// moderate cadence/level and off the async workers so it stays cheap on CPU and memory.
+const MEMORY_PRESSURE_INTERVAL: Duration = Duration::from_secs(300);
 
 /// Identifies a pod among the ones that shared its label over time.
 static NEXT_POD_ID: AtomicU64 = AtomicU64::new(0);
@@ -277,7 +280,13 @@ impl WidgetPod {
         let handle = get_tokio_handle().spawn(async move {
             loop {
                 tokio::time::sleep(MEMORY_PRESSURE_INTERVAL).await;
-                webview::simulate_memory_pressure(&webview);
+                // The CDP call blocks on its completion handler; keep it off async workers
+                // so it cannot stall liveness timers or other widget tasks.
+                let webview = webview.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    webview::simulate_memory_pressure(&webview);
+                })
+                .await;
             }
         });
 
@@ -316,13 +325,15 @@ impl WidgetPod {
                     continue;
                 }
 
-                // `notify_waiters` only wakes futures that already exist: create it before the
-                // ping so a fast pong is not lost.
+                // `notify_waiters` only wakes futures that are already registered: pin and
+                // `enable()` the waiter before emitting the ping so a fast pong is not lost.
                 let pong = live.notified();
+                tokio::pin!(pong);
+                pong.as_mut().enable();
                 let _ = app.emit_to(&label.raw, "internal::liveness-ping", ());
 
                 tokio::select! {
-                    _ = pong => {
+                    _ = &mut pong => {
                         // Widget is healthy: reset consecutive failure counter.
                         retries.store(0, Ordering::SeqCst);
                     }

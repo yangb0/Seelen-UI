@@ -16,13 +16,15 @@ fn main() {
 
     // Official release builds sign SHA256SUMS with the minisign key so the app can verify
     // its bundled static resources at startup. Local/fork builds have no access to that
-    // private key: write a placeholder signature (required by the NSIS hooks and MSIX
-    // bundler) and expose a compile-time flag so the runtime skips signature verification
-    // while still validating the SHA256SUMS checksums themselves.
+    // private key: write a placeholder signature (required by the NSIS hooks) and expose a
+    // compile-time flag so the runtime skips the whole integrity trust chain.
     let key = std::env::var("TAURI_SIGNING_PRIVATE_KEY").unwrap_or_default();
     let password = std::env::var("TAURI_SIGNING_PRIVATE_KEY_PASSWORD").unwrap_or_default();
     let signed = !cfg!(debug_assertions) && !key.is_empty() && !password.is_empty();
 
+    // Emitting any rerun-if directive disables Cargo's default watch of the whole crate,
+    // so explicitly watch `static/` to keep SHA256SUMS in sync with bundled resources.
+    println!("cargo:rerun-if-changed=static");
     println!("cargo:rerun-if-env-changed=TAURI_SIGNING_PRIVATE_KEY");
     println!("cargo:rerun-if-env-changed=TAURI_SIGNING_PRIVATE_KEY_PASSWORD");
     println!("cargo:rustc-env=SEELEN_BUNDLE_SIGNED={signed}");

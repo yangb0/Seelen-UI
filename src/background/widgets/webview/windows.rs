@@ -331,7 +331,7 @@ pub fn simulate_memory_pressure(webview: &tauri::WebviewWindow) {
                         let method = webview2_com::CoTaskMemPWSTR::from(
                             "Memory.simulatePressureNotification",
                         );
-                        let params = webview2_com::CoTaskMemPWSTR::from(r#"{"level":"critical"}"#);
+                        let params = webview2_com::CoTaskMemPWSTR::from(r#"{"level":"moderate"}"#);
                         core_webview
                             .CallDevToolsProtocolMethod(
                                 *method.as_ref().as_pcwstr(),

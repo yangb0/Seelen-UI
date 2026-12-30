@@ -16,12 +16,40 @@
   }
 }
 
+// Windows-style attention bounce: the icon hops twice then pauses (like the Windows
+// taskbar unread-message cue). Only `transform` and `opacity` are animated so the whole
+// effect runs on the compositor with zero layout/repaint — cheap on CPU and battery.
 @keyframes ft-item-blinking {
-  from {
-    opacity: 0.2;
+  0%,
+  100% {
+    transform: translateY(0);
   }
-  to {
+  12% {
+    transform: translateY(-30%);
+  }
+  24% {
+    transform: translateY(0);
+  }
+  36% {
+    transform: translateY(-16%);
+  }
+  48% {
+    transform: translateY(0);
+  }
+}
+
+@keyframes ft-item-blinking-bar {
+  0%,
+  48%,
+  100% {
+    opacity: 0;
+  }
+  12%,
+  36% {
     opacity: 1;
+  }
+  24% {
+    opacity: 0.5;
   }
 }
 
@@ -53,9 +81,22 @@
 }
 
 .ft-bar-item-content {
-  // e.g. system tray icons requesting attention
+  // e.g. system tray icons or chat apps requesting attention
   button[data-blinking="true"] {
-    animation: ft-item-blinking 0.5s ease-in-out infinite alternate;
+    position: relative;
+    animation: ft-item-blinking 1.4s ease-in-out infinite;
+
+    &::after {
+      content: "";
+      position: absolute;
+      left: 20%;
+      right: 20%;
+      bottom: 1px;
+      height: 2px;
+      border-radius: var(--radius-full);
+      background-color: var(--slu-std-ui-color);
+      animation: ft-item-blinking-bar 1.4s ease-in-out infinite;
+    }
   }
 
   img {

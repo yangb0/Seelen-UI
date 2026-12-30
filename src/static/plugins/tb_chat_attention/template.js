@@ -18,8 +18,8 @@ const CHAT_APPS = [
 
 function exeName(path) {
   if (!path) return "";
-  const parts = path.split("\\");
-  return parts[parts.length - 1].toLowerCase();
+  const idx = path.lastIndexOf("\\");
+  return (idx < 0 ? path : path.slice(idx + 1)).toLowerCase();
 }
 
 function matchApp(path) {
@@ -40,6 +40,11 @@ if (typeof windows !== "undefined") {
   wins = Array.isArray(windows) ? windows : [];
 }
 
+// Chat apps with a promoted tray icon are already shown on the toolbar by
+// `@seelen/tb-system-tray` (with blinking: icon.isBlinking and full tray click actions).
+// Mark them in a single pass over `icons` so we skip both their entry and button below.
+const promoted = {};
+
 // Group the tray icons and windows of each chat app by its label.
 const entries = {};
 function entryFor(app) {
@@ -54,6 +59,10 @@ for (let i = 0; i < icons.length; i++) {
   if (icon?.isVisible !== true) continue;
   const app = matchApp(icon.executablePath);
   if (!app) continue;
+  if (icon.isPromoted === true) {
+    promoted[app.label] = true;
+    continue;
+  }
   const entry = entryFor(app);
   // Prefer the blinking icon, then one with a real image.
   const prev = entry.icon;
@@ -79,6 +88,7 @@ for (let i = 0; i < wins.length; i++) {
 const items = [];
 for (let a = 0; a < CHAT_APPS.length; a++) {
   const app = CHAT_APPS[a];
+  if (promoted[app.label]) continue;
   const entry = entries[app.label];
   if (!entry) continue;
 

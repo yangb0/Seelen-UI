@@ -13,6 +13,14 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 const MINISIGN_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ4QjU1RUI0NEM0NzBERUIKUldUckRVZE10RjYxU0lpaERvdklYL05DVlg0Sk9EVngvaEgzZjMvU1NNemJTZXZ1K0dNVXU3ZkQK";
 
 pub async fn ensure_bundle_files_integrity(app: &tauri::AppHandle) -> Result<()> {
+    // Only official signed builds participate in the minisign integrity trust chain.
+    // Development and keyless (local/fork) builds embed a placeholder signature and their
+    // SHA256SUMS can drift from `static/` under incremental builds, so skip the whole check
+    // to avoid false "file integrity check failed" dialogs on startup.
+    if env!("SEELEN_BUNDLE_SIGNED") != "true" || crate::is_local_dev() {
+        return Ok(());
+    }
+
     log::trace!("Validating bundle files integrity");
 
     let install_dir = app.path().resource_dir()?;
@@ -29,12 +37,7 @@ pub async fn ensure_bundle_files_integrity(app: &tauri::AppHandle) -> Result<()>
         return Err("Checksums file not found".into());
     }
 
-    // Only official signed builds carry a minisign signature matching MINISIGN_PUBLIC_KEY.
-    // Development and keyless (local/fork) builds embed a placeholder instead, so skip
-    // signature verification there but still validate the SHA256SUMS checksums below.
-    if env!("SEELEN_BUNDLE_SIGNED") == "true" && !crate::is_local_dev() {
-        verify_external_signature(&checksums_path, &signature_path, MINISIGN_PUBLIC_KEY)?;
-    }
+    verify_external_signature(&checksums_path, &signature_path, MINISIGN_PUBLIC_KEY)?;
     validate_directory_checksums(&static_path, &checksums_path).await?;
 
     Ok(())
